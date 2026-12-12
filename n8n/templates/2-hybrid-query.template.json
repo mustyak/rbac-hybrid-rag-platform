@@ -1,0 +1,290 @@
+{
+  "name": "EVREN-RAG | 2. Hibrit Sorgu Orkestrasyonu",
+  "nodes": [
+    {
+      "id": "wh-rag",
+      "name": "Webhook EVREN-RAG",
+      "webhookId": "evren-rag-query",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        180,
+        300
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "evren-rag",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "exec-search",
+      "name": "Hibrit Arama & RBAC (Python)",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "onError": "continueErrorOutput",
+      "position": [
+        420,
+        300
+      ],
+      "parameters": {
+        "command": "=python \"${EVREN_PROJECT_ROOT}/backend/hybrid_search.py\" --payload-b64 {{ $json.payloadB64 }}"
+      }
+    },
+    {
+      "id": "prep-prompt",
+      "name": "EVREN Bağlamını Hazırla",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const search = JSON.parse($input.first().json.stdout || '{}');\nconst req = $('Webhook EVREN-RAG').item.json.body || {};\nconst query = req.query || '';\nconst rawClearance = search.effective_clearance || 'Genel';\nconst clearance = rawClearance === 'restricted' ? 'Kısıtlı' : rawClearance === 'internal' ? 'Kurum İçi' : rawClearance === 'public' ? 'Genel' : rawClearance;\nconst chunks = search.kullanilan_parcalar || [];\nconst numberedContext = chunks.map((c, idx) => `[${idx + 1}] [${c.doc_id}, Sayfa ${c.sayfa_no}] (${c.erisim_seviyesi}): ${c.text}`).join('\\n\\n');\nconst sysPrompt = 'Sen EVREN-RAG kurumsal teknik doküman asistanısın. Yalnızca sana verilen bağlam parçalarına dayanarak Türkçe yanıt üret. Her cümlenin sonunda mutlaka kaynak numarasına göre [1], [2] formatında atıf yap ve parantez içinde [Doküman Adı, Sayfa X] belirt. Bağlamda bilgi yoksa bunu açıkça belirt.';\nconst userPrompt = `Yetki Seviyesi: ${clearance}\\nSoru: ${query}\\n\\nBağlam Parçaları:\\n${numberedContext || '(Erişilebilir bağlam bulunamadı)'}`;\nreturn [{\n  json: {\n    ...search,\n    requestId: req.requestId || ('req_' + Date.now()),\n    query,\n    modelId: req.config?.modelId || 'your-openai-compatible-model',\n    llm_start_ms: Date.now(),\n    payload: {\n      model: ($env.LLM_MODEL || 'your-openai-compatible-model'),\n      temperature: 0.1,\n      max_tokens: 1200,\n      messages: [\n        { role: 'system', content: sysPrompt },\n        { role: 'user', content: userPrompt }\n      ]\n    }\n  }\n}];"
+      }
+    },
+    {
+      "id": "evren-infer",
+      "name": "EVREN Çıkarım Motoru (HTTP)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput",
+      "position": [
+        900,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LLM_API_URL || 'https://api.example.com/v1/chat/completions' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify($json.payload) }}",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_LLM_CREDENTIAL_ID",
+          "name": "LLM API Header Auth"
+        }
+      }
+    },
+    {
+      "id": "format-rag",
+      "name": "Yanıt & Metrikleri Birleştir",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const prep = $('EVREN Bağlamını Hazırla').item.json;\nconst llm = $input.first().json;\nconst llmMs = Math.max(1, Date.now() - (prep.llm_start_ms || Date.now()));\nconst retrievalMs = Math.round(prep.retrieval_ms ?? 0);\nconst answer = (llm.choices?.[0]?.message?.content || 'Yanıt üretilemedi.').trim();\nconst chunks = prep.kullanilan_parcalar || [];\n\nconst mapLvl = (lvl) => lvl === 'Kısıtlı' ? 'restricted' : lvl === 'Kurum İçi' ? 'internal' : 'public';\nconst sources = {};\nconst sourceIds = [];\n\nchunks.forEach((c, idx) => {\n  const sid = `src_${idx + 1}`;\n  sourceIds.push(sid);\n  sources[sid] = {\n    id: sid,\n    citationIndex: idx + 1,\n    documentName: c.doc_id,\n    documentId: c.doc_id,\n    page: c.sayfa_no || 1,\n    section: `Bölüm ${c.sayfa_no || 1}`,\n    chunkId: `${c.doc_id}::p${c.sayfa_no || 1}::c${idx + 1}`,\n    retrievalRank: idx + 1,\n    similarityScore: Number(c.semantic_score ?? 0),\n    rerankerScore: Number(c.rrf_score ?? 0),\n    snippet: c.text || '',\n    pdfPageContext: {\n      beforeText: '',\n      highlightedText: c.text || '',\n      afterText: '',\n      totalPages: c.sayfa_no || 1,\n    },\n    accessLevel: mapLvl(c.erisim_seviyesi),\n    isSyntheticDemo: false,\n  };\n});\n\nreturn [{\n  json: {\n    requestId: prep.requestId,\n    query: prep.query,\n    mode: 'live',\n    isDemoData: false,\n    answerMarkdown: answer,\n    answer,\n    sourceIds,\n    sources,\n    modelUsed: prep.modelId || 'your-openai-compatible-model',\n    createdAt: new Date().toISOString(),\n    metrics: {\n      retrievalLatencyMs: { value: retrievalMs, status: 'measured', note: 'Python BM25+Semantic' },\n      endToEndLatencyMs: { value: retrievalMs + llmMs, status: 'measured', note: 'n8n + EVREN API' },\n      recallAtK: { value: null, status: 'unmeasured', note: 'Ground-truth yok' },\n      mrr: { value: null, status: 'unmeasured', note: 'Ground-truth yok' },\n      ndcg: { value: null, status: 'unmeasured', note: 'Ground-truth yok' },\n      citationPrecision: { value: null, status: 'unmeasured', note: 'Ölçülmedi' },\n      faithfulness: { value: null, status: 'unmeasured', note: 'Ölçülmedi' },\n    },\n    retrieval_ms: retrievalMs,\n    llm_ms: llmMs,\n    bm25_skoru: prep.bm25_skoru ?? 0,\n    semantic_skoru: prep.semantic_skoru ?? 0,\n    rerank_skoru: prep.rerank_skoru ?? 0,\n    kullanilan_parcalar: chunks,\n  }\n}];"
+      }
+    },
+    {
+      "id": "resp-rag-ok",
+      "name": "Respond RAG 200",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1380,
+        300
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "resp-rag-err",
+      "name": "Respond RAG Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1140,
+        520
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: 'rag_error', message: $json.message || $json.stderr || 'Sorgu yürütme hatası' }) }}",
+        "options": {
+          "responseCode": 500
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const b64 = (s) => (typeof Buffer !== 'undefined' ? Buffer.from(s, 'utf8').toString('base64') : btoa(unescape(encodeURIComponent(s))));\nconst hdr = $json.headers || {};\nconst token = String(hdr.authorization || '').replace(/^Bearer\\s+/i, '').trim();\nconst req = $json.body || {};\nconst payload = {\n  query: String(req.query || '').slice(0, 2000),\n  token,\n  requested_clearance: req.authContext?.clearanceLevel || req.clearance || hdr['x-evren-clearance'] || '',\n  top_k: Number(req.config?.topK) || 5,\n};\nreturn [{ json: { payloadB64: b64(JSON.stringify(payload)) } }];"
+      },
+      "name": "İstek Yükünü Hazırla",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        300,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "cond-search-error",
+              "leftValue": "={{ !!JSON.parse($json.stdout || '{}').error }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Yetki / Girdi Hatası mı?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        540,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.stdout }}",
+        "options": {
+          "responseCode": "={{ JSON.parse($json.stdout || '{}').http_status || 400 }}"
+        }
+      },
+      "name": "Respond RAG Denied",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        760,
+        700
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook EVREN-RAG": {
+      "main": [
+        [
+          {
+            "node": "İstek Yükünü Hazırla",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hibrit Arama & RBAC (Python)": {
+      "main": [
+        [
+          {
+            "node": "Yetki / Girdi Hatası mı?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond RAG Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "EVREN Bağlamını Hazırla": {
+      "main": [
+        [
+          {
+            "node": "EVREN Çıkarım Motoru (HTTP)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "EVREN Çıkarım Motoru (HTTP)": {
+      "main": [
+        [
+          {
+            "node": "Yanıt & Metrikleri Birleştir",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond RAG Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Yanıt & Metrikleri Birleştir": {
+      "main": [
+        [
+          {
+            "node": "Respond RAG 200",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "İstek Yükünü Hazırla": {
+      "main": [
+        [
+          {
+            "node": "Hibrit Arama & RBAC (Python)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Yetki / Girdi Hatası mı?": {
+      "main": [
+        [
+          {
+            "node": "Respond RAG Denied",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "EVREN Bağlamını Hazırla",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

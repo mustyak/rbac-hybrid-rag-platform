@@ -1,0 +1,419 @@
+{
+  "name": "EVREN-RAG | 1. Teknik Şartname OCR & İndeksleme Hattı",
+  "nodes": [
+    {
+      "id": "wh-ingest",
+      "name": "Webhook OCR Ingest",
+      "webhookId": "evren-rag-ocr-ingest",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        180,
+        320
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ocr-ingest",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "if-list",
+      "name": "Liste İsteği mi?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        400,
+        320
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-list",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "list",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "exec-list",
+      "name": "Dokümanları Listele (Python)",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "onError": "continueErrorOutput",
+      "position": [
+        640,
+        180
+      ],
+      "parameters": {
+        "command": "=python \"${EVREN_PROJECT_ROOT}/backend/ingest.py\" --payload-b64 {{ $json.payloadB64 }}"
+      }
+    },
+    {
+      "id": "resp-list",
+      "name": "Respond List JSON",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        180
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.stdout }}",
+        "options": {
+          "responseCode": "={{ JSON.parse($json.stdout || '{}').http_status || 200 }}"
+        }
+      }
+    },
+    {
+      "id": "conv-file",
+      "name": "Base64 -> Binary",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "onError": "continueErrorOutput",
+      "position": [
+        640,
+        420
+      ],
+      "parameters": {
+        "operation": "toBinary",
+        "sourceProperty": "content_base64",
+        "options": {
+          "fileName": "={{ $json.stagedName }}"
+        }
+      }
+    },
+    {
+      "id": "write-upload",
+      "name": "Dosyayı Diske Yaz",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "onError": "continueErrorOutput",
+      "position": [
+        860,
+        420
+      ],
+      "parameters": {
+        "operation": "write",
+        "fileName": "=${EVREN_STAGING_DIR}/{{ $('İstek Yükünü Hazırla').item.json.stagedName }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "exec-ingest",
+      "name": "OCR & MarkItDown (Python)",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "onError": "continueErrorOutput",
+      "position": [
+        1080,
+        420
+      ],
+      "parameters": {
+        "command": "=python \"${EVREN_PROJECT_ROOT}/backend/ingest.py\" --payload-b64 {{ $('İstek Yükünü Hazırla').item.json.payloadB64 }}"
+      }
+    },
+    {
+      "id": "parse-ingest",
+      "name": "Ingest Çıktısını Ayrıştır",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1300,
+        420
+      ],
+      "parameters": {
+        "jsCode": "const raw = $input.first().json.stdout || '{}';\nconst parsed = JSON.parse(raw);\nreturn [{ json: parsed }];"
+      }
+    },
+    {
+      "id": "if-repair",
+      "name": "Post-OCR Onarım Gerekli mi?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1520,
+        420
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-repair",
+              "leftValue": "={{ $json.needs_post_ocr_repair }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "evren-post-ocr",
+      "name": "EVREN Post-OCR Doğrulama (HTTP)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput",
+      "position": [
+        1760,
+        320
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LLM_API_URL || 'https://api.example.com/v1/chat/completions' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ model: ($env.LLM_MODEL || 'your-openai-compatible-model'), temperature: 0, max_tokens: 1500, messages: [{ role: 'system', content: 'Sen deterministik bir teknik OCR onarım motorusun. Bozuk teknik birimleri (kVA, Ohm, mm2, MPa, °C), Türkçe karakter kaymalarını ve tablo yapısını yalnızca verilen ham metne sadık kalarak düzelt. Yeni bilgi ekleme.' }, { role: 'user', content: $json.raw_text || '' }] }) }}",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_LLM_CREDENTIAL_ID",
+          "name": "LLM API Header Auth"
+        }
+      }
+    },
+    {
+      "id": "resp-ingest-ok",
+      "name": "Respond Ingest OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2000,
+        460
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($('Ingest Çıktısını Ayrıştır').item.json) }}",
+        "options": {
+          "responseCode": "={{ $('Ingest Çıktısını Ayrıştır').item.json.http_status || 200 }}"
+        }
+      }
+    },
+    {
+      "id": "resp-ingest-err",
+      "name": "Respond Ingest Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1300,
+        680
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: 'ingest_error', message: $json.message || $json.stderr || 'OCR/İndeksleme hatası' }) }}",
+        "options": {
+          "responseCode": 500
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const b64 = (s) => (typeof Buffer !== 'undefined' ? Buffer.from(s, 'utf8').toString('base64') : btoa(unescape(encodeURIComponent(s))));\nconst hdr = $json.headers || {};\nconst token = String(hdr.authorization || '').replace(/^Bearer\\s+/i, '').trim();\nconst req = $json.body || {};\nconst action = req.action === 'list' ? 'list' : 'ingest';\nconst stagedName = 'stg_' + String($execution.id).replace(/[^A-Za-z0-9]/g, '') + '_' + Math.random().toString(36).slice(2, 12) + '.bin';\nconst payload = action === 'list'\n  ? { action: 'list', token }\n  : { action: 'ingest_staged', token, filename: String(req.filename || ''), erisim_seviyesi: String(req.erisim_seviyesi || 'Kurum İçi'), staged_file: stagedName };\nreturn [{ json: { action, stagedName, payloadB64: b64(JSON.stringify(payload)), content_base64: action === 'list' ? '' : String(req.content_base64 || '') } }];"
+      },
+      "name": "İstek Yükünü Hazırla",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        300,
+        520
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook OCR Ingest": {
+      "main": [
+        [
+          {
+            "node": "İstek Yükünü Hazırla",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Liste İsteği mi?": {
+      "main": [
+        [
+          {
+            "node": "Dokümanları Listele (Python)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Base64 -> Binary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dokümanları Listele (Python)": {
+      "main": [
+        [
+          {
+            "node": "Respond List JSON",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Ingest Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Base64 -> Binary": {
+      "main": [
+        [
+          {
+            "node": "Dosyayı Diske Yaz",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Ingest Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dosyayı Diske Yaz": {
+      "main": [
+        [
+          {
+            "node": "OCR & MarkItDown (Python)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Ingest Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OCR & MarkItDown (Python)": {
+      "main": [
+        [
+          {
+            "node": "Ingest Çıktısını Ayrıştır",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Ingest Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ingest Çıktısını Ayrıştır": {
+      "main": [
+        [
+          {
+            "node": "Post-OCR Onarım Gerekli mi?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post-OCR Onarım Gerekli mi?": {
+      "main": [
+        [
+          {
+            "node": "EVREN Post-OCR Doğrulama (HTTP)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Ingest OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "EVREN Post-OCR Doğrulama (HTTP)": {
+      "main": [
+        [
+          {
+            "node": "Respond Ingest OK",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Ingest Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "İstek Yükünü Hazırla": {
+      "main": [
+        [
+          {
+            "node": "Liste İsteği mi?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

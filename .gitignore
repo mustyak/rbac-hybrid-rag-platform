@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Secrets & Principals
+.env
+.env.*
+!.env.example
+config/principals.json
+
+# Runtime Data & Logs
+data/index_store.json
+data/query_audit_log.jsonl
+data/rbac_audit_log.json
+data/uploads/*
+!data/uploads/.gitkeep
+data/staging/*
+!data/staging/.gitkeep
+
+# Frontend
+node_modules/
+dist/
+*.tsbuildinfo
+package-lock.json

@@ -1,0 +1,135 @@
+{
+  "name": "EVREN-RAG | 3. RBAC Denetim Tetikleyicisi",
+  "nodes": [
+    {
+      "id": "sched-audit",
+      "name": "Her 6 Saatte Bir",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        200,
+        220
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "wh-audit",
+      "name": "Webhook RBAC Audit",
+      "webhookId": "evren-rag-rbac-audit",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        200,
+        420
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "rbac-audit",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "exec-audit",
+      "name": "RBAC Denetimi Çalıştır (Python)",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "onError": "continueErrorOutput",
+      "position": [
+        480,
+        320
+      ],
+      "parameters": {
+        "command": "python \"${EVREN_PROJECT_ROOT}/backend/rbac_audit.py\""
+      }
+    },
+    {
+      "id": "resp-audit",
+      "name": "Respond Audit JSON",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        740,
+        260
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.stdout }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "resp-audit-err",
+      "name": "Respond Audit Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        740,
+        460
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: 'audit_error', message: $json.message || $json.stderr || 'Denetim hatası' }) }}",
+        "options": {
+          "responseCode": 500
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Her 6 Saatte Bir": {
+      "main": [
+        [
+          {
+            "node": "RBAC Denetimi Çalıştır (Python)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook RBAC Audit": {
+      "main": [
+        [
+          {
+            "node": "RBAC Denetimi Çalıştır (Python)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RBAC Denetimi Çalıştır (Python)": {
+      "main": [
+        [
+          {
+            "node": "Respond Audit JSON",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Audit Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

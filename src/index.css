@@ -1,0 +1,67 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-primary: #fbfbfb;
+  --bg-secondary: #1c1c1c09;
+  --bg-surface: #ffffff;
+  --bg-muted: #1c1c1c12;
+  --bg-dark-btn: #252525;
+  --bg-legal: #faf8f5;
+  --bg-legal-card: #ece9e4;
+  --text-primary: #0b2833;
+  --text-secondary: #0b2833bf;
+  --text-muted: #0c283480;
+  --accent-primary: #016a71;
+  --accent-hover: #0d9488;
+}
+
+.dark {
+  --bg-primary: #0b1120;
+  --bg-secondary: #0f172a;
+  --bg-surface: #111827;
+  --bg-muted: #1e293b;
+  --bg-dark-btn: #14b8a6;
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --accent-primary: #14b8a6;
+  --accent-hover: #2dd4bf;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  font-family: pplxSans, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  font-size: 16px;
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+code,
+pre,
+.font-mono {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.45);
+}
